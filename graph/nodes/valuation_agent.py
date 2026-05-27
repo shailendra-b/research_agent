@@ -14,7 +14,7 @@ from langchain_core.messages import HumanMessage
 from graph.state import GraphState
 from prompts.valuation_commentary import VALUATION_COMMENTARY_PROMPT
 from tools.llm_loader import load_llm
-from tools.yfinance_tools import fetch_ticker_info
+from tools.yfinance_tools import _YF_SESSION, create_ticker, fetch_ticker_info
 
 logger = logging.getLogger(__name__)
 
@@ -81,14 +81,15 @@ def valuation_agent_node(state: GraphState) -> dict:
     logger.info("Valuation: comparing %s with peers %s", ticker, peers)
 
     # ── Fetch target company metrics ──────────────────────────────────────────
-    target_info = fetch_ticker_info(ticker)
+    # fetch_ticker_info expects a yf.Ticker object (uses shared session + retry)
+    target_info = fetch_ticker_info(create_ticker(ticker))
     target_metrics = _extract_metrics(ticker, target_info)
 
     # ── Fetch peer metrics ────────────────────────────────────────────────────
     peers_data = []
     for peer_ticker in peers[:5]:
         try:
-            peer_info = fetch_ticker_info(peer_ticker)
+            peer_info = fetch_ticker_info(create_ticker(peer_ticker))
             peer_m = _extract_metrics(peer_ticker, peer_info)
             if peer_m:
                 peers_data.append(peer_m)
@@ -148,9 +149,9 @@ def _identify_peers(ticker: str, industry: str) -> list[str]:
     if ticker in PEER_FALLBACK_MAP:
         return PEER_FALLBACK_MAP[ticker]
 
-    # Try yFinance recommendations
+    # Try yFinance recommendations (use shared SSL-safe session)
     try:
-        recs = yf.Ticker(ticker).recommendations
+        recs = yf.Ticker(ticker, session=_YF_SESSION).recommendations
         if recs is not None and not recs.empty:
             # recommendations may contain peer analyst coverage info
             pass

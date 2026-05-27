@@ -8,11 +8,9 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-import yfinance as yf
-
 from graph.state import GraphState
 from tools.edgar_tools import resolve_cik
-from tools.yfinance_tools import _YF_SESSION  # shared SSL-safe session
+from tools.yfinance_tools import create_ticker, fetch_ticker_info
 
 logger = logging.getLogger(__name__)
 
@@ -23,24 +21,27 @@ def orchestrator_node(state: GraphState) -> dict:
 
     Reads:  state["ticker"], state["cache_dir"] (optional override)
     Writes: company_name, cik, sector, industry, country, cache_dir, run_timestamp
-    Exits:  On invalid ticker (sys.exit with clear message)
+
+    yFinance failure (rate-limit, SSL, etc.) is non-fatal: the run continues
+    with the ticker as a fallback company name and the sub-agents fill in
+    the real data.  Only truly unrecoverable CLI errors call _fatal().
     """
     ticker = state["ticker"].upper().strip()
     logger.info("Orchestrator: resolving ticker '%s'", ticker)
 
     # ── Resolve company metadata via yFinance ──────────────────────────────────
-    try:
-        yf_ticker = yf.Ticker(ticker, session=_YF_SESSION)
-        info = yf_ticker.info or {}
-    except Exception as exc:
-        _fatal(f"Failed to fetch yFinance data for '{ticker}': {exc}")
-
-    company_name = info.get("longName") or info.get("shortName")
-    if not company_name:
-        _fatal(
-            f"Ticker '{ticker}' could not be resolved to a company name. "
-            "Please check the symbol and try again."
+    # fetch_ticker_info uses the shared SSL-safe session and retries on 429.
+    # An empty dict is returned on failure — we never hard-exit here.
+    info = fetch_ticker_info(create_ticker(ticker))
+    if not info:
+        logger.warning(
+            "Could not fetch yFinance metadata for '%s' — "
+            "continuing with ticker as company name; "
+            "the yFinance sub-agent will retry and populate full data.",
+            ticker,
         )
+
+    company_name = info.get("longName") or info.get("shortName") or ticker
 
     sector = info.get("sector", "Unknown")
     industry = info.get("industry", "Unknown")
