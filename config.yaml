@@ -1,0 +1,35 @@
+llm:
+  # Options: openai | anthropic | ollama
+  # Can be overridden at runtime with: python main.py --ticker AAPL --llm anthropic
+  provider: "openai"
+
+  # Model name for the chosen provider:
+  #   openai:    gpt-4o | gpt-4o-mini | gpt-4-turbo
+  #   anthropic: claude-opus-4-7 | claude-sonnet-4-6 | claude-haiku-4-5-20251001
+  #   ollama:    llama3 | mistral | mixtral (must be running locally)
+  model: "gpt-4o"
+
+  temperature: 0.3
+  max_tokens: 4096
+
+data:
+  # Enable local file caching to avoid re-fetching on re-runs
+  cache_enabled: true
+  # Re-fetch data if cache is older than this many hours (0 = always re-fetch)
+  cache_ttl_hours: 24
+
+output:
+  directory: "./output"
+  # Supported formats: markdown and/or html
+  formats:
+    - markdown
+    - html
+
+peers:
+  # Maximum number of peer companies to include in the comparison table
+  max_peers: 5
+  # Fall back to hardcoded peer map when yFinance can't resolve peers
+  fallback_map_enabled: true
+
+logging:
+  level: "INFO"   # DEBUG | INFO | WARNING | ERROR
