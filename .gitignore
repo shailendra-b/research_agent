@@ -47,6 +47,8 @@ cache/
 *.swo
 .DS_Store
 Thumbs.db
+desktop.ini
+*.lnk
 
 # ── Testing ──────────────────────────────────────────────────────────────────
 .pytest_cache/
@@ -55,6 +57,36 @@ htmlcov/
 .tox/
 *.log
 
+# ── Linting / Type-checking ───────────────────────────────────────────────────
+.mypy_cache/
+.ruff_cache/
+.pytype/
+pyrightconfig.json
+
 # ── Jupyter ──────────────────────────────────────────────────────────────────
 .ipynb_checkpoints/
 *.ipynb
+
+# ── Data / Model artefacts ───────────────────────────────────────────────────
+*.pkl
+*.pickle
+*.db
+*.sqlite
+*.sqlite3
+*.h5
+*.parquet
+
+# ── Temporary files ───────────────────────────────────────────────────────────
+*.tmp
+*.temp
+tmp/
+temp/
+logs/
+
+# ── Packaging / pip ──────────────────────────────────────────────────────────
+pip-log.txt
+pip-delete-this-directory.txt
+*.whl
+
+# ── Windows Python extensions ────────────────────────────────────────────────
+*.pyd
