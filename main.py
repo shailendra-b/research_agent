@@ -45,7 +45,50 @@ def _patch_config(llm_provider: str | None, model: str | None, output_dir: str |
         os.environ["DEEP_DIVE_OUTPUT_DIR"] = output_dir
 
 
+def _get_llm_info() -> tuple[str, str, str]:
+    """
+    Read the active LLM provider, model name, and API key status from config +
+    env overrides.  Returns (provider, model, key_status_line).
+    """
+    import yaml
+
+    try:
+        with open("config.yaml") as f:
+            cfg = yaml.safe_load(f) or {}
+    except Exception:
+        cfg = {}
+
+    llm_cfg = cfg.get("llm", {})
+    provider = os.getenv("DEEP_DIVE_LLM_PROVIDER") or llm_cfg.get("provider", "openai")
+    model    = os.getenv("DEEP_DIVE_LLM_MODEL")    or llm_cfg.get("model",    "gpt-4o")
+
+    _key_env = {"openai": "OPENAI_API_KEY", "anthropic": "ANTHROPIC_API_KEY"}
+    env_var  = _key_env.get(provider)
+
+    if env_var is None:                          # e.g. Ollama — no key needed
+        key_status = ("local (no API key needed)", "local (no API key needed)")
+    else:
+        key_val = os.getenv(env_var, "")
+        if key_val:
+            masked = key_val[:10] + "..." if len(key_val) > 10 else key_val
+            # (rich_markup, plain_text)
+            key_status = (
+                f"[green]SET[/green]  {env_var}={masked}",
+                f"SET  {env_var}={masked}",
+            )
+        else:
+            key_status = (
+                f"[red]MISSING[/red]  {env_var} not set — add it to .env",
+                f"MISSING  {env_var} not set — add it to .env",
+            )
+
+    # key_status is a (rich_markup, plain_text) tuple
+    return provider, model, key_status
+
+
 def _print_banner(ticker: str) -> None:
+    provider, model, key_status = _get_llm_info()
+    key_rich, key_plain = key_status
     try:
         from rich.console import Console
         from rich.panel import Panel
@@ -55,12 +98,18 @@ def _print_banner(ticker: str) -> None:
             Panel(
                 f"[bold cyan]Company Deep-Dive Agent[/bold cyan]\n"
                 f"Researching: [bold yellow]{ticker}[/bold yellow]\n\n"
+                f"[dim]LLM:[/dim]  [green]{provider}[/green] / [green]{model}[/green]\n"
+                f"[dim]Key:[/dim]  {key_rich}\n\n"
                 f"Starting parallel sub-agents: EDGAR · yFinance · News · Wikipedia · Valuation",
                 border_style="cyan",
             )
         )
-    except ImportError:
-        print(f"\n🔍 Company Deep-Dive Agent — Researching: {ticker}\n")
+    except (ImportError, Exception):
+        print(
+            f"\n[*] Company Deep-Dive Agent -- Researching: {ticker}\n"
+            f"   LLM : {provider} / {model}\n"
+            f"   Key : {key_plain}\n"
+        )
 
 
 def main() -> None:

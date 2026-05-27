@@ -12,6 +12,7 @@ import yfinance as yf
 
 from graph.state import GraphState
 from tools.edgar_tools import resolve_cik
+from tools.yfinance_tools import _YF_SESSION  # shared SSL-safe session
 
 logger = logging.getLogger(__name__)
 
@@ -29,7 +30,7 @@ def orchestrator_node(state: GraphState) -> dict:
 
     # ── Resolve company metadata via yFinance ──────────────────────────────────
     try:
-        yf_ticker = yf.Ticker(ticker)
+        yf_ticker = yf.Ticker(ticker, session=_YF_SESSION)
         info = yf_ticker.info or {}
     except Exception as exc:
         _fatal(f"Failed to fetch yFinance data for '{ticker}': {exc}")
@@ -91,5 +92,5 @@ def _fatal(message: str) -> None:
     from rich.console import Console  # noqa: PLC0415
 
     console = Console(stderr=True)
-    console.print(f"\n[bold red]❌ Error:[/bold red] {message}\n")
+    console.print(f"\n[bold red]ERROR:[/bold red] {message}\n")
     sys.exit(1)

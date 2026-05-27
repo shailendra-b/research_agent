@@ -3,12 +3,51 @@ yFinance wrappers — fetch price, fundamentals, and historical data.
 """
 
 import logging
+import os
 from datetime import datetime, timezone
 from typing import Optional
 
 import yfinance as yf
 
 logger = logging.getLogger(__name__)
+
+
+def _make_yf_session():
+    """
+    Build an HTTP session for yFinance that handles SSL gracefully on Windows /
+    corporate networks where the system CA bundle is intercepted by a proxy.
+
+    We use verify=False because:
+      - Yahoo Finance data is public and not sensitive.
+      - Corporate proxies often use self-signed root certs that aren't in
+        any standard CA bundle, causing curl error 60 on Windows.
+      - The alternative (adding the corp cert to the bundle) requires
+        per-machine setup outside this project.
+
+    Strategy:
+      1. curl_cffi Session(verify=False)  — yfinance's preferred HTTP backend
+      2. requests Session(verify=False)   — plain requests fallback
+    """
+    try:
+        from curl_cffi import requests as curl_requests  # noqa: PLC0415
+
+        logger.debug("yFinance session: curl_cffi with verify=False")
+        return curl_requests.Session(verify=False)
+
+    except ImportError:
+        pass
+
+    # Fallback: plain requests session
+    import requests  # noqa: PLC0415
+
+    logger.debug("yFinance session: requests with verify=False")
+    session = requests.Session()
+    session.verify = False
+    return session
+
+
+# Module-level shared session (created once, reused across all fetches)
+_YF_SESSION = _make_yf_session()
 
 
 def safe_get(d: dict, key: str, default=None):
@@ -20,7 +59,7 @@ def safe_get(d: dict, key: str, default=None):
 def fetch_ticker_info(ticker: str) -> dict:
     """Return .info dict from yFinance, with safe fallback on failure."""
     try:
-        return yf.Ticker(ticker).info or {}
+        return yf.Ticker(ticker, session=_YF_SESSION).info or {}
     except Exception as exc:
         logger.error("yFinance .info fetch failed for %s: %s", ticker, exc)
         return {}
@@ -31,7 +70,7 @@ def fetch_financials(ticker: str) -> dict:
     Fetch income statement, balance sheet, and cash flow from yFinance.
     Returns a dict with DataFrames converted to record-oriented dicts.
     """
-    t = yf.Ticker(ticker)
+    t = yf.Ticker(ticker, session=_YF_SESSION)
     result: dict = {}
 
     try:
@@ -61,7 +100,7 @@ def fetch_financials(ticker: str) -> dict:
 def fetch_price_history(ticker: str, period: str = "2y") -> Optional[dict]:
     """Fetch OHLCV history and compute derived price metrics."""
     try:
-        hist = yf.Ticker(ticker).history(period=period)
+        hist = yf.Ticker(ticker, session=_YF_SESSION).history(period=period)
         if hist.empty:
             return None
 

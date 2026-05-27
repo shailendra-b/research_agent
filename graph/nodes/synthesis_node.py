@@ -10,7 +10,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 
 from graph.state import GraphState
 from prompts.synthesis_brief import SYNTHESIS_SYSTEM_PROMPT, SYNTHESIS_USER_PROMPT
-from tools.llm_loader import load_llm
+from tools.llm_loader import classify_llm_error, load_config, load_llm
 
 logger = logging.getLogger(__name__)
 
@@ -29,7 +29,23 @@ def synthesis_node(state: GraphState) -> dict:
 
     logger.info("Synthesis: writing research brief for %s", ticker)
 
-    llm = load_llm(temperature=0.3)
+    # Resolve the active provider name so we can give targeted error messages
+    try:
+        import os
+        _cfg = load_config()
+        _active_provider = (
+            os.getenv("DEEP_DIVE_LLM_PROVIDER")
+            or _cfg.get("llm", {}).get("provider", "openai")
+        )
+    except Exception:
+        _active_provider = "unknown"
+
+    try:
+        llm = load_llm(temperature=0.3)
+    except ValueError as exc:
+        # Missing API key — raised by load_llm pre-flight check
+        logger.error("LLM load failed: %s", exc)
+        raise RuntimeError(str(exc)) from exc
 
     # ── Build structured data bundle ──────────────────────────────────────────
     yf = state.get("yfinance_data") or {}
@@ -160,8 +176,10 @@ def synthesis_node(state: GraphState) -> dict:
             research_brief.count("\n"),
         )
     except Exception as exc:
-        logger.error("Synthesis LLM call failed: %s", exc)
-        research_brief = f"# {company_name} ({ticker}) — Research Brief\n\n*Synthesis failed: {exc}*"
+        human_msg = classify_llm_error(exc, _active_provider)
+        logger.error("Synthesis LLM call failed:\n%s", human_msg)
+        # Surface the friendly message all the way to the CLI
+        raise RuntimeError(human_msg) from exc
 
     return {"research_brief": research_brief}
 
