@@ -9,6 +9,7 @@ from pathlib import Path
 from graph.state import GraphState
 from tools.yfinance_tools import (
     compute_derived_metrics,
+    create_ticker,
     fetch_financials,
     fetch_price_history,
     fetch_ticker_info,
@@ -20,6 +21,10 @@ logger = logging.getLogger(__name__)
 def yfinance_agent_node(state: GraphState) -> dict:
     """
     LangGraph node: fetch yFinance data and compute derived financial metrics.
+
+    A single yf.Ticker object is created once and shared across all three
+    fetch functions to avoid creating redundant HTTP sessions (which was the
+    root cause of Yahoo Finance 429 / "Too Many Requests" errors).
 
     Reads:  ticker, cache_dir
     Writes: yfinance_data | errors
@@ -38,10 +43,14 @@ def yfinance_agent_node(state: GraphState) -> dict:
 
     logger.info("yFinance: fetching data for %s", ticker)
 
-    # ── Fetch raw data ────────────────────────────────────────────────────────
+    # ── Single Ticker object shared across all fetches ────────────────────────
+    # Creating one yf.Ticker (and one underlying HTTP session) and reusing it
+    # prevents the burst of parallel TCP connections that triggers rate limits.
+    t = create_ticker(ticker)
+
     errors = []
 
-    info = fetch_ticker_info(ticker)
+    info = fetch_ticker_info(t)
     if not info:
         msg = f"[yFinance] Empty .info response for {ticker}"
         logger.warning(msg)
@@ -49,7 +58,7 @@ def yfinance_agent_node(state: GraphState) -> dict:
 
     financials = {}
     try:
-        financials = fetch_financials(ticker)
+        financials = fetch_financials(t)
     except Exception as exc:
         msg = f"[yFinance] Financials fetch failed: {exc}"
         logger.warning(msg)
@@ -57,7 +66,7 @@ def yfinance_agent_node(state: GraphState) -> dict:
 
     price_data = None
     try:
-        price_data = fetch_price_history(ticker)
+        price_data = fetch_price_history(t)
     except Exception as exc:
         msg = f"[yFinance] Price history fetch failed: {exc}"
         logger.warning(msg)

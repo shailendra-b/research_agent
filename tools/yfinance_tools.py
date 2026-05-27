@@ -1,9 +1,20 @@
 """
 yFinance wrappers — fetch price, fundamentals, and historical data.
+
+Key design choices
+──────────────────
+* A single yf.Ticker object is created once (in create_ticker()) and passed
+  to every fetch function, avoiding redundant TCP sessions.
+* _retry_call() wraps every Yahoo Finance attribute access with exponential
+  backoff + jitter so transient 429 / "Too Many Requests" errors are retried
+  automatically before surfacing as a failure.
+* A small _sleep_between_calls() pause is inserted between sequential fetches
+  to stay well below Yahoo Finance's undocumented ~2 req/s threshold.
 """
 
 import logging
-import os
+import random
+import time
 from datetime import datetime, timezone
 from typing import Optional
 
@@ -11,6 +22,13 @@ import yfinance as yf
 
 logger = logging.getLogger(__name__)
 
+# ── Retry / throttle settings ────────────────────────────────────────────────
+_MAX_RETRIES = 4          # total attempts (1 original + 3 retries)
+_BASE_DELAY_S = 2.0       # seconds for first backoff
+_INTER_CALL_DELAY_S = 0.5 # pause between successive Yahoo Finance calls
+
+
+# ── Session factory ──────────────────────────────────────────────────────────
 
 def _make_yf_session():
     """
@@ -50,45 +68,101 @@ def _make_yf_session():
 _YF_SESSION = _make_yf_session()
 
 
+# ── Retry helper ─────────────────────────────────────────────────────────────
+
+def _retry_call(fn, label: str):
+    """
+    Call fn(), retrying on Yahoo Finance rate-limit errors with exponential
+    backoff + random jitter.
+
+    Retries on:
+      - "Too Many Requests" / "429" / "rate limit" in the exception message
+    Raises immediately on any other exception.
+    """
+    for attempt in range(_MAX_RETRIES):
+        try:
+            return fn()
+        except Exception as exc:
+            err_lower = str(exc).lower()
+            is_rate_limit = any(
+                kw in err_lower
+                for kw in ("too many requests", "rate limit", "429", "ratelimit")
+            )
+            if is_rate_limit and attempt < _MAX_RETRIES - 1:
+                delay = _BASE_DELAY_S * (2 ** attempt) + random.uniform(0.1, 1.0)
+                logger.warning(
+                    "%s: rate limited by Yahoo Finance — retrying in %.1fs "
+                    "(attempt %d/%d)",
+                    label,
+                    delay,
+                    attempt + 1,
+                    _MAX_RETRIES,
+                )
+                time.sleep(delay)
+                continue
+            raise  # non-rate-limit error or final attempt — re-raise
+
+
+def _sleep_between_calls():
+    """Short pause to stay below Yahoo Finance's undocumented rate limit."""
+    time.sleep(_INTER_CALL_DELAY_S + random.uniform(0, 0.3))
+
+
+# ── Ticker factory ───────────────────────────────────────────────────────────
+
+def create_ticker(ticker: str) -> yf.Ticker:
+    """
+    Create a single yf.Ticker object to be reused across all fetch functions.
+    Sharing one object avoids creating redundant HTTP sessions.
+    """
+    return yf.Ticker(ticker, session=_YF_SESSION)
+
+
+# ── Public fetch helpers ─────────────────────────────────────────────────────
+
 def safe_get(d: dict, key: str, default=None):
     """Get a value from a dict, returning default on KeyError or None."""
     val = d.get(key)
     return val if val is not None else default
 
 
-def fetch_ticker_info(ticker: str) -> dict:
-    """Return .info dict from yFinance, with safe fallback on failure."""
+def fetch_ticker_info(t: yf.Ticker) -> dict:
+    """Return .info dict from yFinance, with retry on rate-limit and safe fallback."""
     try:
-        return yf.Ticker(ticker, session=_YF_SESSION).info or {}
+        result = _retry_call(lambda: t.info, label="fetch_ticker_info")
+        return result or {}
     except Exception as exc:
-        logger.error("yFinance .info fetch failed for %s: %s", ticker, exc)
+        logger.error("yFinance .info fetch failed: %s", exc)
         return {}
 
 
-def fetch_financials(ticker: str) -> dict:
+def fetch_financials(t: yf.Ticker) -> dict:
     """
     Fetch income statement, balance sheet, and cash flow from yFinance.
     Returns a dict with DataFrames converted to record-oriented dicts.
+    Each attribute access is wrapped in retry logic.
     """
-    t = yf.Ticker(ticker, session=_YF_SESSION)
     result: dict = {}
 
     try:
-        fin = t.financials
+        _sleep_between_calls()
+        fin = _retry_call(lambda: t.financials, label="fetch_financials/income_statement")
         if fin is not None and not fin.empty:
             result["income_statement"] = fin.to_dict()
     except Exception as exc:
         logger.warning("Income statement fetch failed: %s", exc)
 
     try:
-        bs = t.balance_sheet
+        _sleep_between_calls()
+        bs = _retry_call(lambda: t.balance_sheet, label="fetch_financials/balance_sheet")
         if bs is not None and not bs.empty:
             result["balance_sheet"] = bs.to_dict()
     except Exception as exc:
         logger.warning("Balance sheet fetch failed: %s", exc)
 
     try:
-        cf = t.cashflow
+        _sleep_between_calls()
+        cf = _retry_call(lambda: t.cashflow, label="fetch_financials/cashflow")
         if cf is not None and not cf.empty:
             result["cashflow"] = cf.to_dict()
     except Exception as exc:
@@ -97,11 +171,15 @@ def fetch_financials(ticker: str) -> dict:
     return result
 
 
-def fetch_price_history(ticker: str, period: str = "2y") -> Optional[dict]:
-    """Fetch OHLCV history and compute derived price metrics."""
+def fetch_price_history(t: yf.Ticker, period: str = "2y") -> Optional[dict]:
+    """Fetch OHLCV history and compute derived price metrics, with retry."""
     try:
-        hist = yf.Ticker(ticker, session=_YF_SESSION).history(period=period)
-        if hist.empty:
+        _sleep_between_calls()
+        hist = _retry_call(
+            lambda: t.history(period=period),
+            label="fetch_price_history",
+        )
+        if hist is None or hist.empty:
             return None
 
         closes = hist["Close"].dropna()
@@ -129,9 +207,11 @@ def fetch_price_history(ticker: str, period: str = "2y") -> Optional[dict]:
             "price_1y_ago": year_ago_price,
         }
     except Exception as exc:
-        logger.error("Price history fetch failed for %s: %s", ticker, exc)
+        logger.error("Price history fetch failed: %s", exc)
         return None
 
+
+# ── Metric extraction helpers ─────────────────────────────────────────────────
 
 def _get_income_metric(financials: dict, row_key: str, col_index: int = 0) -> Optional[float]:
     """Extract a single metric from the income statement dict."""
